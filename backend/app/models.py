@@ -29,6 +29,12 @@ class AgentRole(str, enum.Enum):
     CTO = "cto"
     MANAGER = "manager"
     EMPLOYEE = "employee"
+    # Specialized agent roles for quality-gated development
+    UX_DESIGNER = "ux_designer"
+    ARCHITECT = "architect"
+    QUALITY_CRITIC = "quality_critic"
+    TEST_ENGINEER = "test_engineer"
+    VALIDATOR = "validator"
 
 
 class OperationalStatus(str, enum.Enum):
@@ -453,10 +459,10 @@ class TaskChatMessage(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
     sender_id = Column(Integer, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True)
-    
+
     message = Column(Text, nullable=False)
     message_type = Column(String(50), default="chat", nullable=False)  # chat, system, notification
-    
+
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -471,3 +477,158 @@ class TaskChatMessage(Base):
 # Add back-populates to Task and Agent models
 Task.chat_messages = relationship("TaskChatMessage", back_populates="task", order_by="TaskChatMessage.created_at")
 Agent.chat_messages = relationship("TaskChatMessage", back_populates="sender")
+
+
+# ---------- Role Assignment Model ----------
+
+class RoleAssignment(Base):
+    """Role assignment tracking - CEO assigns agents to tasks/projects with specific roles."""
+    __tablename__ = "role_assignments"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    
+    # Agent being assigned
+    agent_id = Column(Integer, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    
+    # What is being assigned to (task or project)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=True)
+    
+    # Role assignment details
+    assigned_role = Column(Enum(AgentRole), nullable=False)  # The role for this assignment
+    priority = Column(String(20), default="normal", nullable=False)  # low, normal, high, critical
+    
+    # Assignment metadata
+    instructions = Column(Text, nullable=True)  # CEO's instructions for this assignment
+    deadline = Column(DateTime(timezone=True), nullable=True)
+    
+    # Status tracking
+    status = Column(String(50), default="pending", nullable=False)  # pending, accepted, in_progress, completed, failed
+    assigned_by = Column(Integer, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True)  # CEO who assigned
+    
+    # Timestamps
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    
+    # Relationships
+    agent = relationship("Agent", foreign_keys=[agent_id], back_populates="role_assignments")
+    task = relationship("Task", back_populates="role_assignments")
+    project = relationship("Project", back_populates="role_assignments")
+    assigner = relationship("Agent", foreign_keys=[assigned_by], back_populates="assignments_made")
+
+
+# Add back-populates to existing models
+Agent.role_assignments = relationship("RoleAssignment", foreign_keys=[RoleAssignment.agent_id], back_populates="agent", order_by="RoleAssignment.created_at.desc()")
+Agent.assignments_made = relationship("RoleAssignment", foreign_keys=[RoleAssignment.assigned_by], back_populates="assigner", order_by="RoleAssignment.created_at.desc()")
+Task.role_assignments = relationship("RoleAssignment", back_populates="task", order_by="RoleAssignment.created_at.desc()")
+Project.role_assignments = relationship("RoleAssignment", back_populates="project", order_by="RoleAssignment.created_at.desc()")
+
+
+# ---------- Quality Management Models ----------
+
+class QualityRating(Base):
+    """Track output quality ratings and rework cycles for tasks."""
+    __tablename__ = "quality_ratings"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
+    agent_id = Column(Integer, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True)
+    
+    # Rating metrics (1-10 scale)
+    quality_score = Column(Float, nullable=True)  # Craftsmanship, attention to detail
+    completeness_score = Column(Float, nullable=True)  # Requirements coverage
+    code_correctness_score = Column(Float, nullable=True)  # Technical accuracy
+    
+    # Computed overall score
+    overall_score = Column(Float, nullable=True)
+    
+    # Rework tracking
+    rework_required = Column(Boolean, default=False)
+    rework_reason = Column(Text, nullable=True)
+    rework_count = Column(Integer, default=0)
+    max_rework_cycles = Column(Integer, default=3)
+    
+    # Approval status
+    approved = Column(Boolean, default=False)
+    approval_timestamp = Column(DateTime(timezone=True), nullable=True)
+    
+    # Metadata
+    evaluated_output = Column(JSON, nullable=True)  # Snapshot of evaluated content
+    detailed_feedback = Column(Text, nullable=True)
+    
+    # Timestamps
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    
+    # Relationships
+    task = relationship("Task", back_populates="quality_ratings")
+    agent = relationship("Agent", back_populates="quality_ratings")
+
+
+class PlaywrightTestResult(Base):
+    """Store Playwright browser test execution results."""
+    __tablename__ = "playwright_test_results"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
+    
+    # Test metadata
+    test_name = Column(String(255), nullable=False)
+    test_type = Column(String(50), nullable=False)  # "e2e", "visual", "accessibility", "performance"
+    test_scenario = Column(String(255), nullable=True)  # Specific scenario name
+    
+    # Results
+    passed = Column(Boolean, default=False)
+    failed_tests = Column(JSON, nullable=True)  # List of failed test details
+    passed_tests = Column(JSON, nullable=True)  # List of passed test details
+    screenshots = Column(JSON, nullable=True)  # Paths to screenshots
+    video_path = Column(String(500), nullable=True)
+    trace_path = Column(String(500), nullable=True)
+    
+    # Metrics
+    total_tests = Column(Integer, default=0)
+    tests_passed = Column(Integer, default=0)
+    tests_failed = Column(Integer, default=0)
+    execution_time_ms = Column(Integer, default=0)
+    
+    # Browser info
+    browser_name = Column(String(50), default="chromium")
+    browser_version = Column(String(50), nullable=True)
+    viewport = Column(JSON, nullable=True)  # {"width": 1920, "height": 1080}
+    
+    # Accessibility (if applicable)
+    accessibility_violations = Column(JSON, nullable=True)
+    accessibility_score = Column(Float, nullable=True)
+    
+    # Performance (if applicable)
+    performance_metrics = Column(JSON, nullable=True)  # LCP, FID, CLS, etc.
+    
+    # Timestamps
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    
+    # Relationships
+    task = relationship("Task", back_populates="playwright_test_results")
+
+
+# Add back-populates to existing models
+Task.quality_ratings = relationship("QualityRating", back_populates="task", order_by="QualityRating.created_at.desc()")
+Agent.quality_ratings = relationship("QualityRating", back_populates="agent", order_by="QualityRating.created_at.desc()")
+Task.playwright_test_results = relationship("PlaywrightTestResult", back_populates="task", order_by="PlaywrightTestResult.created_at.desc()")

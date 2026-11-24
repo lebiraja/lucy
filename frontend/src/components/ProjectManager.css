@@ -643,3 +643,13 @@
         height: 90vh;
     }
 }
+
+
+/* CEO completion notification/report */
+.ceo-completion-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;margin:10px 0;border:1px solid rgba(16,185,129,.35);background:rgba(16,185,129,.1);border-radius:12px}
+.ceo-completion-main strong{display:block;color:#6ee7b7;margin-bottom:2px}
+.ceo-completion-main p{color:var(--text-secondary);font-size:.88rem;margin:0}
+.report-modal{width:92%;max-width:900px;max-height:85vh;overflow:auto;padding:16px;background:var(--bg-card,#141c33);border:1px solid var(--border-color,#223052);border-radius:14px}
+.report-modal-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.report-notice{padding:10px 12px;border-radius:10px;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.25);color:#d1fae5;margin-bottom:12px}
+.report-json{background:rgba(0,0,0,.25);border:1px solid var(--border-color,#223052);border-radius:10px;padding:12px;overflow:auto;max-height:55vh;font-size:.8rem;line-height:1.45;color:#e5e7eb;white-space:pre-wrap;word-break:break-word}

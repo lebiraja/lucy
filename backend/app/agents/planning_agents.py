@@ -42,25 +42,32 @@ class PlanningOutput(BaseModel):
 
 class PlanningAgentManager:
     """Invokes temporary planning agents using structured extraction."""
-    
+
     def __init__(self, db_agent: Agent):
         self.agent = db_agent
+        # Keep planning output budget within configured limits and safe context fraction.
+        context_window = db_agent.context_window_tokens or 4096
+        configured_max = db_agent.max_tokens or 1024
+        planning_max_tokens = min(configured_max, max(int(context_window * 0.45), 768))
+        
         self.llm = ChatOpenAI(
             model=db_agent.model_name or "default-model",
             api_key="EMPTY",
             base_url=f"{db_agent.endpoint}/v1",
             temperature=db_agent.temperature,
-            max_tokens=db_agent.max_tokens,
-            model_kwargs={"top_p": db_agent.top_p}
+            max_tokens=planning_max_tokens,
+            top_p=db_agent.top_p or 0.9,
         )
 
     async def execute_planning_session(self, project: Project) -> PlanningOutput:
         """Run the level 0.5 architectural planning."""
 
+        requirements = (project.client_requirements or "")[:4000]
+
         prompt = ChatPromptTemplate.from_messages([
-            ("system", "You are a Level 0.5 Master Planning Agent. Given the project requirements, "
-                       "design the high-level architecture, define the modules, and estimate the workforce "
-                       "needed (CTOs, Managers, Employees) to deliver it. You must be precise."),
+            ("system", "You are a Level 0.5 Master Planning Agent. Given project requirements, design a concise "
+                       "high-level architecture, define modules, and estimate workforce needed (CTOs, Managers, Employees). "
+                       "Keep output compact: at most 6 components, each component purpose <= 25 words, and exactly 3 risks."),
             ("human", "Project Title: {title}\nRequirements: {requirements}")
         ])
 
@@ -69,7 +76,7 @@ class PlanningAgentManager:
 
         result = await chain.ainvoke({
             "title": project.title,
-            "requirements": project.client_requirements
+            "requirements": requirements
         })
 
         return result

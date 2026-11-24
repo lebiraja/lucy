@@ -14,10 +14,26 @@ async def websocket_global_logs(websocket: WebSocket):
     await websocket.accept()
     queue = log_broadcaster.subscribe()
 
+    # Send initial connection acknowledgment
+    await websocket.send_text(json.dumps({
+        "type": "connected",
+        "message": "WebSocket connection established",
+        "timestamp": asyncio.get_event_loop().time()
+    }))
+
     try:
         while True:
-            payload = await queue.get()
-            await websocket.send_text(payload)
+            # Use wait_for with timeout to allow periodic connection checks
+            try:
+                payload = await asyncio.wait_for(queue.get(), timeout=30.0)
+                await websocket.send_text(payload)
+            except asyncio.TimeoutError:
+                # Send ping to keep connection alive
+                await websocket.send_text(json.dumps({
+                    "type": "heartbeat",
+                    "message": "Connection alive",
+                    "timestamp": asyncio.get_event_loop().time()
+                }))
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -32,10 +48,28 @@ async def websocket_task_logs(websocket: WebSocket, task_id: int):
     await websocket.accept()
     queue = log_broadcaster.subscribe(task_id=task_id)
 
+    # Send initial connection acknowledgment
+    await websocket.send_text(json.dumps({
+        "type": "connected",
+        "task_id": task_id,
+        "message": "WebSocket connection established",
+        "timestamp": asyncio.get_event_loop().time()
+    }))
+
     try:
         while True:
-            payload = await queue.get()
-            await websocket.send_text(payload)
+            # Use wait_for with timeout to allow periodic connection checks
+            try:
+                payload = await asyncio.wait_for(queue.get(), timeout=30.0)
+                await websocket.send_text(payload)
+            except asyncio.TimeoutError:
+                # Send ping to keep connection alive
+                await websocket.send_text(json.dumps({
+                    "type": "heartbeat",
+                    "task_id": task_id,
+                    "message": "Connection alive",
+                    "timestamp": asyncio.get_event_loop().time()
+                }))
     except WebSocketDisconnect:
         pass
     except Exception:

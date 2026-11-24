@@ -28,9 +28,11 @@ export function useSSE(url) {
             esRef.current = null;
         }
 
-        setEvents([]);
-        setIsDone(false);
-        setIsStreaming(true);
+        queueMicrotask(() => {
+            setEvents([]);
+            setIsDone(false);
+            setIsStreaming(true);
+        });
 
         const es = new EventSource(url);
         esRef.current = es;

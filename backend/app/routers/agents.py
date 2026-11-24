@@ -12,9 +12,11 @@ from app.schemas import (
     AgentFleetStatus, AgentRegister,
     BulkRegisterRequest, BulkRegisterResponse, BulkRegisterResult,
     AgentRetrainRequest, FleetSummaryResponse,
+    AgentTokenConfigUpdate, AgentTokenConfigResponse, FleetTokenSummaryResponse,
 )
 from app.services.llm_client import check_health, fetch_model_info
 from app.services.agent_registry import get_fleet_status, get_available_agents, get_fleet_summary
+from app.services.model_monitor import get_token_policy, set_token_policy, apply_token_policy
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
 
@@ -167,6 +169,109 @@ async def fleet_status(db: AsyncSession = Depends(get_db)):
 async def fleet_summary(db: AsyncSession = Depends(get_db)):
     """CEO deep fleet overview — agents grouped by role with details + workforce demand."""
     return await get_fleet_summary(db)
+
+
+@router.get("/tokens/summary", response_model=FleetTokenSummaryResponse)
+async def fleet_token_summary(db: AsyncSession = Depends(get_db)):
+    """Fleet-wide token monitoring summary (min/max bounds + auto-reference mode)."""
+    result = await db.execute(select(Agent).where(Agent.is_active == True).order_by(Agent.name.asc()))
+    agents = list(result.scalars().all())
+
+    details: list[AgentTokenConfigResponse] = []
+    auto_enabled = 0
+    token_floor_values: list[int] = []
+    token_ceiling_values: list[int] = []
+
+    for agent in agents:
+        policy = get_token_policy(agent)
+        if policy["auto_reference_context"]:
+            auto_enabled += 1
+        token_floor_values.append(policy["min_output_tokens"])
+        token_ceiling_values.append(policy["max_output_tokens"])
+
+        details.append(
+            AgentTokenConfigResponse(
+                agent_id=agent.id,
+                agent_name=agent.name,
+                context_window_tokens=policy["context_window_tokens"],
+                current_max_tokens=agent.max_tokens,
+                min_output_tokens=policy["min_output_tokens"],
+                max_output_tokens=policy["max_output_tokens"],
+                auto_reference_context=policy["auto_reference_context"],
+                recommended_max_tokens=policy["recommended_max_tokens"],
+            )
+        )
+
+    if not details:
+        return FleetTokenSummaryResponse(
+            total_agents=0,
+            auto_reference_enabled=0,
+            token_min_floor=0,
+            token_max_ceiling=0,
+            agents=[],
+        )
+
+    return FleetTokenSummaryResponse(
+        total_agents=len(details),
+        auto_reference_enabled=auto_enabled,
+        token_min_floor=min(token_floor_values),
+        token_max_ceiling=max(token_ceiling_values),
+        agents=details,
+    )
+
+
+@router.get("/{agent_id}/token-config", response_model=AgentTokenConfigResponse)
+async def get_agent_token_config(agent_id: int, db: AsyncSession = Depends(get_db)):
+    """Get resolved token policy configuration for one agent."""
+    agent = await db.get(Agent, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    policy = get_token_policy(agent)
+    return AgentTokenConfigResponse(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        context_window_tokens=policy["context_window_tokens"],
+        current_max_tokens=agent.max_tokens,
+        min_output_tokens=policy["min_output_tokens"],
+        max_output_tokens=policy["max_output_tokens"],
+        auto_reference_context=policy["auto_reference_context"],
+        recommended_max_tokens=policy["recommended_max_tokens"],
+    )
+
+
+@router.put("/{agent_id}/token-config", response_model=AgentTokenConfigResponse)
+async def update_agent_token_config(
+    agent_id: int,
+    data: AgentTokenConfigUpdate,
+    db: AsyncSession = Depends(get_db),
+):
+    """Update min/max token bounds and auto-reference mode for one agent."""
+    agent = await db.get(Agent, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    set_token_policy(
+        agent,
+        min_output_tokens=data.min_output_tokens,
+        max_output_tokens=data.max_output_tokens,
+        auto_reference_context=data.auto_reference_context,
+    )
+    applied_policy = apply_token_policy(agent)
+
+    await db.flush()
+    await db.refresh(agent)
+
+    return AgentTokenConfigResponse(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        context_window_tokens=applied_policy["context_window_tokens"],
+        current_max_tokens=agent.max_tokens,
+        min_output_tokens=applied_policy["min_output_tokens"],
+        max_output_tokens=applied_policy["max_output_tokens"],
+        auto_reference_context=applied_policy["auto_reference_context"],
+        recommended_max_tokens=applied_policy["recommended_max_tokens"],
+    )
 
 
 @router.post("/bulk-register", response_model=BulkRegisterResponse, status_code=201)

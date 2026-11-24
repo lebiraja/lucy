@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     llm_request_timeout: float = 120.0
     health_check_timeout: float = 5.0
 
+    # vLLM endpoint TLS verification (set false for self-signed lab certs)
+    llm_verify_ssl: bool = False
+
     model_config = {"env_file": ".env", "extra": "ignore"}
 
 

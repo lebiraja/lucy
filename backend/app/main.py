@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.database import engine
 from app.models import Base
-from app.routers import agents, tasks, ws, projects
+from app.routers import agents, tasks, ws, projects, quality, roles, streaming
 
 settings = get_settings()
 
@@ -20,6 +20,7 @@ async def lifespan(app: FastAPI):
     import app.services.llm_client as llm_client
     llm_client._http_client = httpx.AsyncClient(
         timeout=settings.llm_request_timeout,
+        verify=settings.llm_verify_ssl,
         limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
     )
 
@@ -66,6 +67,9 @@ app.include_router(agents.router)
 app.include_router(tasks.router)
 app.include_router(ws.router)
 app.include_router(projects.router)
+app.include_router(quality.router)  # Quality management endpoints
+app.include_router(roles.router)  # Role assignment and work allocation endpoints
+app.include_router(streaming.router)  # Streaming and CEO monitoring endpoints
 
 
 @app.get("/api/health")

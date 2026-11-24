@@ -9,8 +9,8 @@ from sqlalchemy.orm import selectinload, joinedload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db, async_session
-from app.models import Agent, Task, TaskStatus, LogEntry, TaskStep
-from app.schemas import TaskCreate, TaskResponse, LogEntryResponse
+from app.models import Agent, Task, TaskStatus, LogEntry, TaskStep, TaskChatMessage
+from app.schemas import TaskCreate, TaskResponse, LogEntryResponse, ChatMessageCreate, ChatMessageResponse
 from app.services.orchestrator import execute_task
 from app.services.logger import log_broadcaster
 
@@ -145,6 +145,80 @@ async def get_task(task_id: int, db: AsyncSession = Depends(get_db)):
             step_resp.agent_role = orm_step.agent.role.value
 
     return task_resp
+
+
+@router.get("/{task_id}/chat", response_model=list[ChatMessageResponse])
+async def get_task_chat_messages(
+    task_id: int,
+    limit: int = 200,
+    db: AsyncSession = Depends(get_db),
+):
+    """Get task chat transcript directly from task id (project context not required)."""
+    task = await db.get(Task, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    result = await db.execute(
+        select(TaskChatMessage)
+        .options(selectinload(TaskChatMessage.sender))
+        .where(TaskChatMessage.task_id == task_id)
+        .order_by(TaskChatMessage.created_at.desc())
+        .limit(limit)
+    )
+    messages = list(result.scalars().all())
+
+    return [
+        ChatMessageResponse(
+            id=msg.id,
+            task_id=msg.task_id,
+            sender_id=msg.sender_id,
+            sender_name=msg.sender.name if msg.sender else None,
+            sender_role=msg.sender.role.value if msg.sender else None,
+            message=msg.message,
+            message_type=msg.message_type,
+            timestamp=msg.created_at,
+        )
+        for msg in reversed(messages)
+    ]
+
+
+@router.post("/{task_id}/chat", response_model=ChatMessageResponse, status_code=201)
+async def send_task_chat_message(
+    task_id: int,
+    chat_msg: ChatMessageCreate,
+    db: AsyncSession = Depends(get_db),
+):
+    """Post a chat message for a task directly via /tasks endpoint."""
+    task = await db.get(Task, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    sender = None
+    if chat_msg.sender_id is not None:
+        sender = await db.get(Agent, chat_msg.sender_id)
+        if not sender:
+            raise HTTPException(status_code=404, detail="Sender agent not found")
+
+    message = TaskChatMessage(
+        task_id=task_id,
+        sender_id=chat_msg.sender_id,
+        message=chat_msg.message,
+        message_type=chat_msg.message_type,
+    )
+    db.add(message)
+    await db.commit()
+    await db.refresh(message)
+
+    return ChatMessageResponse(
+        id=message.id,
+        task_id=message.task_id,
+        sender_id=message.sender_id,
+        sender_name=sender.name if sender else None,
+        sender_role=sender.role.value if sender else None,
+        message=message.message,
+        message_type=message.message_type,
+        timestamp=message.created_at,
+    )
 
 
 @router.get("/{task_id}/logs", response_model=list[LogEntryResponse])

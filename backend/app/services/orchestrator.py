@@ -23,7 +23,7 @@ from app.models import (
     TaskStrategy, TaskStatus, StepStatus, LogLevel,
     AgentMessage, MessageType, MessagePriority, TaskChatMessage,
 )
-from app.services.llm_client import chat_completion
+from app.services.llm_client import chat_completion_stream
 from app.services.logger import log_broadcaster
 from app.services.crash_recovery import crash_recovery
 from app.services.model_monitor import performance_tracker
@@ -49,6 +49,9 @@ async def _log(task_id: int, message: str, level: str = "info", source: str = "o
 async def _log_agent_message(task_id: int, agent: Agent, message: str, message_type: str = "agent_message"):
     """Log agent-to-agent communication message."""
     async with async_session() as msg_session:
+        task_obj = await msg_session.get(Task, task_id)
+        project_id = task_obj.project_id if task_obj else None
+
         # Log to task chat messages
         chat_msg = TaskChatMessage(
             task_id=task_id,
@@ -61,6 +64,7 @@ async def _log_agent_message(task_id: int, agent: Agent, message: str, message_t
         # Also log to agent messages for project-wide visibility
         agent_msg = AgentMessage(
             task_id=task_id,
+            project_id=project_id,
             sender_id=agent.id,
             message_type=MessageType(message_type) if message_type in [e.value for e in MessageType] else MessageType.STATUS_REPORT,
             priority=MessagePriority.NORMAL,
@@ -68,6 +72,13 @@ async def _log_agent_message(task_id: int, agent: Agent, message: str, message_t
         )
         msg_session.add(agent_msg)
         await msg_session.commit()
+
+    await log_broadcaster.broadcast(
+        message=f"[chat] {agent.name}: {message[:220]}",
+        level="agent",
+        source="task-chat",
+        task_id=task_id,
+    )
 
 
 def _extract_json(text: str) -> str:
@@ -166,16 +177,46 @@ async def _run_step(
         try:
             # Re-fetch step after commit to get its id
             await step_session.refresh(step)
+
+            # Use local agent snapshot (in-session if available) for execution.
+            effective_agent = local_agent or agent
+
+            async def _streaming_execution():
+                async def _iterator():
+                    buffered_chars = 0
+                    rolling_preview = ""
+
+                    async for chunk in chat_completion_stream(
+                        agent=effective_agent,
+                        messages=[{"role": "user", "content": prompt}],
+                    ):
+                        content = chunk.get("content", "")
+                        if content:
+                            buffered_chars += len(content)
+                            rolling_preview += content
+                            if len(rolling_preview) > 500:
+                                rolling_preview = rolling_preview[-500:]
+
+                            # Emit lightweight stream updates to keep UI continuously active.
+                            if buffered_chars >= 180:
+                                preview = rolling_preview[-180:].replace("\n", " ")
+                                await log_broadcaster.broadcast(
+                                    message=f"[stream] {preview}",
+                                    level="debug",
+                                    source=agent.name,
+                                    task_id=task_id,
+                                )
+                                buffered_chars = 0
+
+                        yield chunk
+
+                return _iterator()
             
             # Use crash recovery wrapper to ensure data persistence
-            effective_agent = local_agent or agent
             response_text, duration_ms, error = await crash_recovery.execute_with_recovery(
                 agent=effective_agent,
                 task_step_id=step.id,
-                execution_func=lambda: chat_completion(
-                    agent=effective_agent,
-                    messages=[{"role": "user", "content": prompt}],
-                ),
+                execution_func=_streaming_execution,
             )
             
             # Track performance
@@ -452,6 +493,83 @@ ROLE_SYSTEM_PROMPTS = {
         "Focus on specifics, implementation details, and ground-level insights."
     ),
 }
+
+
+def _role_order(role: AgentRole) -> int:
+    """Leadership-first ordering for deterministic turn setup."""
+    order = {
+        AgentRole.CEO: 0,
+        AgentRole.CTO: 1,
+        AgentRole.MANAGER: 2,
+        AgentRole.EMPLOYEE: 3,
+    }
+    return order.get(role, 99)
+
+
+async def _run_autogen_back_and_forth(task: Task, agents: list[Agent]):
+    """Run bounded AutoGen dialogue for realistic back-and-forth communication."""
+    try:
+        from app.services.autogen_comm import HierarchicalCommunicator
+    except Exception as exc:
+        await _log(
+            task.id,
+            f"AutoGen dependency unavailable, skipping back-and-forth stage: {exc}",
+            level="warning",
+            source="autogen",
+        )
+        return
+
+    active_agents = [a for a in agents if a.is_active]
+    if len(active_agents) < 2:
+        return
+
+    sorted_agents = sorted(active_agents, key=lambda a: (_role_order(a.role), a.id))
+    chairman = next(
+        (a for a in sorted_agents if a.is_orchestrator or a.role == AgentRole.CEO),
+        sorted_agents[0],
+    )
+
+    await _log(
+        task.id,
+        f"Starting AutoGen back-and-forth with {len(sorted_agents)} agents",
+        source="autogen",
+    )
+
+    try:
+        async with async_session() as comm_session:
+            communicator = HierarchicalCommunicator(
+                db_session=comm_session,
+                project_id=task.project_id,
+                task_id=task.id,
+            )
+
+            autogen_agents = []
+            for db_agent in sorted_agents:
+                role_prompt = ROLE_SYSTEM_PROMPTS.get(db_agent.role.value, ROLE_SYSTEM_PROMPTS["employee"])
+                autogen_agents.append(communicator.build_autogen_agent(db_agent, role_prompt))
+
+            chairman_index = sorted_agents.index(chairman)
+            summary = await communicator.execute_group_chat(
+                agents=autogen_agents,
+                initial_speaker=autogen_agents[chairman_index],
+                prompt=task.prompt,
+                max_rounds=max(6, min(18, len(autogen_agents) * 4)),
+            )
+
+            await _log_agent_message(
+                task_id=task.id,
+                agent=chairman,
+                message=f"AutoGen summary: {summary[:900]}",
+                message_type="progress_update",
+            )
+            await _log(task.id, "AutoGen back-and-forth stage complete", source="autogen")
+    except Exception as exc:
+        await _log(
+            task.id,
+            f"AutoGen stage failed, continuing with selected strategy: {exc}",
+            level="warning",
+            source="autogen",
+        )
 
 
 async def execute_council(session: AsyncSession, task: Task, agents: list[Agent]):
@@ -758,6 +876,9 @@ async def execute_task(session: AsyncSession, task: Task, agents: list[Agent]):
     await _log(task.id, f"Task #{task.id} started — strategy: {task.strategy.value}")
 
     try:
+        if task.strategy in (TaskStrategy.COUNCIL, TaskStrategy.HIERARCHICAL, TaskStrategy.DYNAMIC, TaskStrategy.PARALLEL):
+            await _run_autogen_back_and_forth(task, agents)
+
         if task.strategy == TaskStrategy.SEQUENTIAL:
             await execute_sequential(session, task, agents)
         elif task.strategy == TaskStrategy.PARALLEL:

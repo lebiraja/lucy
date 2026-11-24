@@ -165,6 +165,7 @@ class ProjectResponse(BaseModel):
     estimated_complexity: int | None
     ceo_agent_id: int | None
     required_agents: dict | None
+    task_metadata: dict | None = None
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
@@ -191,10 +192,10 @@ class PlanningSessionResponse(BaseModel):
     project_id: int
     status: PlanningSessionStatus
     architecture: dict | None
-    module_breakdown: dict | None
-    tech_stack: dict | None
+    module_breakdown: dict | list | None
+    tech_stack: dict | list | None
     workforce_estimate: dict | None
-    risk_analysis: dict | None
+    risk_analysis: dict | list | None
     execution_plan: dict | None
     created_at: datetime
     completed_at: datetime | None
@@ -381,7 +382,7 @@ class AvailabilityNotification(BaseModel):
 
 class ChatMessageCreate(BaseModel):
     """Create a chat message on a task."""
-    task_id: int
+    task_id: int | None = None
     sender_id: int | None = None
     message: str = Field(..., min_length=1, max_length=10000)
     message_type: str = Field(default="chat", pattern="^(chat|system|notification)$")
@@ -413,6 +414,10 @@ class FleetAgentDetail(BaseModel):
     infrastructure_status: InfrastructureStatus
     model_name: str | None = None
     is_warm: bool = False
+    # Token usage statistics
+    token_stats: dict | None = None
+    context_window_tokens: int | None = None
+    max_tokens: int | None = None
 
     model_config = {"from_attributes": True}
 
@@ -444,4 +449,217 @@ class FleetSummaryResponse(BaseModel):
     workforce_demand: list[WorkforceDemand] = []
     insufficient_roles: list[str] = []
     unassigned_count: int = 0  # employees not yet assigned to higher roles
+
+
+class AgentTokenConfigUpdate(BaseModel):
+    """Update per-agent output token policy bounds."""
+    min_output_tokens: int | None = Field(default=None, ge=64, le=1000000)
+    max_output_tokens: int | None = Field(default=None, ge=64, le=1000000)
+    auto_reference_context: bool | None = None
+
+
+class AgentTokenConfigResponse(BaseModel):
+    """Resolved token policy for a single agent."""
+    agent_id: int
+    agent_name: str
+    context_window_tokens: int
+    current_max_tokens: int
+    min_output_tokens: int
+    max_output_tokens: int
+    auto_reference_context: bool
+    recommended_max_tokens: int
+
+
+class FleetTokenSummaryResponse(BaseModel):
+    """Fleet-wide token policy visibility for model monitoring."""
+    total_agents: int
+    auto_reference_enabled: int
+    token_min_floor: int
+    token_max_ceiling: int
+    agents: list[AgentTokenConfigResponse]
+
+
+# ---------- Quality Management Schemas ----------
+
+class QualityRatingResponse(BaseModel):
+    """Quality rating for a task output."""
+    id: int
+    task_id: int
+    agent_id: int | None
+    overall_score: float | None
+    quality_score: float | None
+    completeness_score: float | None
+    code_correctness_score: float | None
+    rework_required: bool
+    rework_reason: str | None
+    rework_count: int
+    approved: bool
+    detailed_feedback: str | None
+    created_at: str
+
+    model_config = {"from_attributes": True}
+
+
+class PlaywrightTestResultResponse(BaseModel):
+    """Playwright test execution result."""
+    id: int
+    task_id: int
+    test_name: str
+    test_type: str
+    passed: bool
+    total_tests: int
+    tests_passed: int
+    tests_failed: int
+    execution_time_ms: int
+    screenshots: list[str] | None
+    video_path: str | None
+    accessibility_score: float | None
+    performance_metrics: dict | None
+    created_at: str
+
+    model_config = {"from_attributes": True}
+
+
+class QualityDashboardResponse(BaseModel):
+    """Quality dashboard with metrics across all tasks."""
+    total_tasks_evaluated: int
+    average_quality_score: float
+    approval_rate: float  # Percentage approved on first try
+    rework_rate: float  # Percentage requiring rework
+    average_rework_cycles: float
+    
+    # Score distribution
+    scores_9_10: int  # Exceptional
+    scores_7_8: int  # Good
+    scores_5_6: int  # Adequate
+    scores_below_5: int  # Poor
+    
+    # Recent ratings
+    recent_ratings: list[QualityRatingResponse]
+    
+    # Agent performance (if applicable)
+    top_performers: list[dict]  # Agents with highest avg scores
+
+
+class ReworkRequest(BaseModel):
+    """Request rework for a task."""
+    task_id: int
+    reason: str
+    priority: str = "normal"  # critical, high, normal, low
+    issues: list[str] = []
+
+
+class ValidationRequest(BaseModel):
+    """Request validation for task output."""
+    task_id: int
+    output_type: str  # design, code, test_results
+    output_data: dict
+    quality_threshold: float = 7.0
+
+
+class QualityMetricsResponse(BaseModel):
+    """Quality metrics for a specific task."""
+    task_id: int
+    task_title: str
+    current_score: float | None
+    rating_history: list[QualityRatingResponse]
+    test_results: list[PlaywrightTestResultResponse]
+    rework_history: list[dict]
+    overall_status: str  # pending, approved, rework_required, completed
+
+
+# ---------- Role Assignment & Work Allocation Schemas ----------
+
+class RoleTaskAssignment(BaseModel):
+    """Assign an agent role to a specific task or project."""
+    agent_id: int
+    role: AgentRole
+    task_id: int | None = None
+    project_id: int | None = None
+    priority: str = Field(default="normal", pattern="^(low|normal|high|critical)$")
+    deadline: datetime | None = None
+    instructions: str | None = None
+
+
+class RoleTaskAssignmentResponse(BaseModel):
+    """Response for role-task assignment."""
+    id: int
+    agent_id: int
+    agent_name: str
+    agent_role: AgentRole
+    task_id: int | None
+    project_id: int | None
+    assigned_role: AgentRole
+    priority: str
+    deadline: datetime | None
+    instructions: str | None
+    status: str  # pending, accepted, in_progress, completed, failed
+    created_at: datetime
+    accepted_at: datetime | None
+    completed_at: datetime | None
+
+    model_config = {"from_attributes": True}
+
+
+class WorkAllocationRequest(BaseModel):
+    """CEO request to allocate work across multiple agents."""
+    project_id: int
+    allocations: list[dict]  # [{agent_id, role, task_id, priority, instructions}]
+    strategy: TaskStrategy = TaskStrategy.HIERARCHICAL
+    auto_accept: bool = True  # Auto-accept assignments
+
+
+class WorkAllocationResponse(BaseModel):
+    """Response for work allocation."""
+    project_id: int
+    total_allocations: int
+    successful_allocations: int
+    failed_allocations: int
+    assignments: list[dict]
+    warnings: list[str] = []
+
+
+class RoleAssignmentQuery(BaseModel):
+    """Query parameters for role assignments."""
+    project_id: int | None = None
+    task_id: int | None = None
+    agent_id: int | None = None
+    role: AgentRole | None = None
+    status: str | None = None
+    limit: int = Field(default=50, ge=1, le=500)
+
+
+class AgentWorkloadResponse(BaseModel):
+    """Agent workload summary for CEO awareness."""
+    agent_id: int
+    agent_name: str
+    agent_role: AgentRole
+    active_tasks: int
+    pending_tasks: int
+    completed_tasks: int
+    total_assignments: int
+    current_load_percentage: float  # 0-100
+    available_capacity: bool
+
+
+class ProjectRoleSummary(BaseModel):
+    """Role assignment summary for a project."""
+    project_id: int
+    project_title: str
+    total_assignments: int
+    by_role: dict[str, int]  # role -> count
+    by_status: dict[str, int]  # status -> count
+    assignments: list[dict]
+
+
+class CeoWorkAllocationInput(BaseModel):
+    """CEO input for intelligent work allocation."""
+    project_id: int
+    requirements: str
+    preferred_strategy: TaskStrategy = TaskStrategy.HIERARCHICAL
+    auto_assign_roles: bool = True
+    min_agents: int = 1
+    max_agents: int = 10
+    required_roles: list[AgentRole] = []
+    priority: str = "normal"
 

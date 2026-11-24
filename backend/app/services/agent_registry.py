@@ -186,6 +186,7 @@ async def get_fleet_summary(session: AsyncSession) -> "FleetSummaryResponse":
         WorkforceDemand,
     )
     from app.models import Project, ProjectStatus
+    from app.services.model_monitor import token_usage_tracker
 
     # 1. Fetch all active agents
     result = await session.execute(select(Agent).where(Agent.is_active == True))
@@ -203,6 +204,9 @@ async def get_fleet_summary(session: AsyncSession) -> "FleetSummaryResponse":
 
     for agent in agents:
         role = agent.role
+        # Get token stats for this agent
+        token_stats = token_usage_tracker.get_agent_token_stats(agent.id)
+        
         role_data[role]["total"] += 1
         role_data[role]["agents"].append(FleetAgentDetail(
             id=agent.id,
@@ -213,6 +217,9 @@ async def get_fleet_summary(session: AsyncSession) -> "FleetSummaryResponse":
             infrastructure_status=agent.infrastructure_status,
             model_name=agent.model_name,
             is_warm=agent.is_warm,
+            token_stats=token_stats,
+            context_window_tokens=agent.context_window_tokens,
+            max_tokens=agent.max_tokens,
         ))
 
         if (

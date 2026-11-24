@@ -8,6 +8,21 @@ const ROLE_LABELS = { ceo: 'CEO', cto: 'CTO', manager: 'Manager', employee: 'Wor
 const STATUS_STEPS = ['intake', 'planning', 'planning_review', 'technical_strategy', 'in_progress', 'monitoring', 'completed'];
 const STEP_LABELS = { intake: 'Intake', planning: 'Plan', planning_review: 'Review', technical_strategy: 'Design', in_progress: 'Build', monitoring: 'Monitor', completed: 'Done' };
 
+const formatLiveTimestamp = (value) => {
+    if (!value) return '';
+
+    if (typeof value === 'string') {
+        if (value.includes('T')) {
+            return value.split('T')[1]?.replace('Z', '') || value;
+        }
+        return value;
+    }
+
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString();
+};
+
 export default function ProjectManager() {
     const [projects, setProjects] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -22,6 +37,9 @@ export default function ProjectManager() {
     const [projectViewMode, setProjectViewMode] = useState('logs');
     const [fleetSummary, setFleetSummary] = useState(null);
     const [chatTask, setChatTask] = useState(null); // { projectId, taskId }
+    const [completionReports, setCompletionReports] = useState({});
+    const [reportProjectId, setReportProjectId] = useState(null);
+    const [reportLoading, setReportLoading] = useState(false);
     const { messages: wsMessages, isConnected: wsConnected } = useWebSocket('/api/ws/logs');
 
     const loadProjects = async () => {
@@ -108,6 +126,19 @@ export default function ProjectManager() {
         if (!fleetSummary) return '?';
         const r = (fleetSummary.by_role || []).find(g => g.role === role);
         return r ? r.ready : 0;
+    };
+
+    const loadCompletionReport = async (projectId) => {
+        try {
+            setReportLoading(true);
+            const data = await apiGet(`/projects/${projectId}/completion-report`);
+            setCompletionReports(prev => ({ ...prev, [projectId]: data }));
+            setReportProjectId(projectId);
+        } catch (e) {
+            setError(e.message || 'Failed to load completion report');
+        } finally {
+            setReportLoading(false);
+        }
     };
 
     if (loading) return <div className="loading-state"><span className="spinner"></span> Loading projects...</div>;
@@ -222,9 +253,25 @@ export default function ProjectManager() {
                                     </div>
                                 )}
 
+                                {(p.status === 'completed' || p.task_metadata?.ceo_notification?.notified || p.task_metadata?.completion_report) && (
+                                    <div className="ceo-completion-banner">
+                                        <div className="ceo-completion-main">
+                                            <strong>CEO Notification</strong>
+                                            <p>{p.task_metadata?.ceo_notification?.message || `Client request for "${p.title}" has been satisfied. Report is ready.`}</p>
+                                        </div>
+                                        <button
+                                            className="btn btn-sm btn-primary"
+                                            onClick={(e) => { e.stopPropagation(); loadCompletionReport(p.id); }}
+                                            disabled={reportLoading && reportProjectId === p.id}
+                                        >
+                                            {reportLoading && reportProjectId === p.id ? 'Loading…' : 'View CEO Report'}
+                                        </button>
+                                    </div>
+                                )}
+
                                 <div className="live-updates">
                                     <div className="live-filter-row">
-                                        <h5>Live activity (project)</h5>
+                                        <h5>Live activity (project) <span className={`live-badge ${wsConnected ? 'connected' : ''}`}>{wsConnected ? 'LIVE' : 'OFFLINE'}</span></h5>
                                         <div className="log-chat-toggle">
                                             <button className={projectViewMode === 'logs' ? 'active' : ''} onClick={() => setProjectViewMode('logs')}>Logs</button>
                                             <button className={projectViewMode === 'chat' ? 'active' : ''} onClick={() => setProjectViewMode('chat')}>Chat</button>
@@ -235,16 +282,13 @@ export default function ProjectManager() {
                                         (() => {
                                             const taskIds = (projectTasks[p.id] || []).map(t => t.id);
                                             const filtered = wsMessages
-                                                .map(msg => {
-                                                    try { return JSON.parse(msg); } catch { return null; }
-                                                })
-                                                .filter(obj => obj !== null && (!obj.task_id || taskIds.includes(obj.task_id)));
+                                                .filter(obj => obj && typeof obj === 'object' && (!obj.task_id || taskIds.includes(obj.task_id)));
                                             if (filtered.length === 0) {
                                                 return <p className="text-muted">No live logs yet.</p>;
                                             }
                                             return filtered.slice(-10).map((obj, idx) => (
                                                 <div key={idx} className="live-entry">
-                                                    <span className="live-time">{obj.timestamp?.split('T')[1]?.replace('Z', '') || ''}</span>
+                                                    <span className="live-time">{formatLiveTimestamp(obj.timestamp)}</span>
                                                     <span className="live-source">{obj.source}</span>
                                                     <span className="live-msg">{obj.message}</span>
                                                     <span className="live-task">{obj.task_id ? `Task ${obj.task_id}` : ''}</span>
@@ -413,6 +457,25 @@ export default function ProjectManager() {
                             taskId={chatTask.taskId}
                             onClose={() => setChatTask(null)}
                         />
+                    </div>
+                </div>
+            )}
+
+            {/* CEO Completion Report Modal */}
+            {reportProjectId && completionReports[reportProjectId] && (
+                <div className="chat-modal-overlay" onClick={() => setReportProjectId(null)}>
+                    <div className="report-modal card" onClick={e => e.stopPropagation()}>
+                        <div className="report-modal-header">
+                            <div>
+                                <h3>CEO Completion Report</h3>
+                                <p className="text-muted">Project #{reportProjectId} — {completionReports[reportProjectId].title}</p>
+                            </div>
+                            <button className="btn btn-ghost btn-sm" onClick={() => setReportProjectId(null)}>Close</button>
+                        </div>
+                        <div className="report-notice">
+                            <strong>Client request satisfied.</strong> {completionReports[reportProjectId].notification?.message || 'CEO has confirmed completion and generated this report.'}
+                        </div>
+                        <pre className="report-json">{JSON.stringify(completionReports[reportProjectId].report || completionReports[reportProjectId], null, 2)}</pre>
                     </div>
                 </div>
             )}

@@ -44,16 +44,18 @@ class CTOAgentManager:
             base_url=f"{db_agent.endpoint}/v1",
             temperature=db_agent.temperature,
             max_tokens=db_agent.max_tokens,
-            model_kwargs={"top_p": db_agent.top_p}
+            top_p=db_agent.top_p,
         )
 
     async def define_modules(self, project: Project, planning_output: dict) -> CTOStrategyOutput:
         """Break down the planning architecture into specific modules."""
+        requirements = (project.client_requirements or "")[:3500]
+        compact_plan = json.dumps(planning_output, ensure_ascii=True)[:5500]
 
         prompt = ChatPromptTemplate.from_messages([
             ("system", "You are the CTO. Given the project requirements and the approved Level 0.5 "
                        "architectural plan, define concrete, strictly bounded technical modules. "
-                       "Each module will be assigned to a Manager to execute."),
+                       "Each module will be assigned to a Manager to execute. Return at most 8 modules."),
             ("human", "Project: {title}\nRequirements: {requirements}\nArchitecture Plan: {plan}")
         ])
 
@@ -62,8 +64,8 @@ class CTOAgentManager:
 
         result = await chain.ainvoke({
             "title": project.title,
-            "requirements": project.client_requirements,
-            "plan": json.dumps(planning_output, indent=2)
+            "requirements": requirements,
+            "plan": compact_plan
         })
         return result
 

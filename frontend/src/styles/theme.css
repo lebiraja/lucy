@@ -1,23 +1,18 @@
-/* ===== Lucy Design System ===== */
-
 :root {
-  /* Background */
-  --bg-primary: #0a0e1a;
-  --bg-secondary: #111827;
-  --bg-card: #1a1f35;
-  --bg-card-hover: #222845;
-  --bg-input: #151a2e;
-  --bg-overlay: rgba(0, 0, 0, 0.6);
+  --bg-primary: #0b1020;
+  --bg-secondary: #10172a;
+  --bg-card: #141c33;
+  --bg-card-hover: #18213d;
+  --bg-input: #0f162b;
+  --bg-overlay: rgba(5, 8, 18, 0.7);
 
-  /* Accent Gradients */
-  --gradient-primary: linear-gradient(135deg, #6366f1, #8b5cf6);
-  --gradient-success: linear-gradient(135deg, #10b981, #34d399);
-  --gradient-danger: linear-gradient(135deg, #ef4444, #f87171);
-  --gradient-warning: linear-gradient(135deg, #f59e0b, #fbbf24);
-  --gradient-info: linear-gradient(135deg, #3b82f6, #60a5fa);
-  --gradient-glow: linear-gradient(135deg, #6366f1, #a855f7, #ec4899);
+  --gradient-primary: linear-gradient(135deg, #4f46e5, #06b6d4);
+  --gradient-success: linear-gradient(135deg, #059669, #34d399);
+  --gradient-danger: linear-gradient(135deg, #dc2626, #f87171);
+  --gradient-warning: linear-gradient(135deg, #d97706, #fbbf24);
+  --gradient-info: linear-gradient(135deg, #2563eb, #60a5fa);
+  --gradient-glow: linear-gradient(135deg, #6366f1, #22d3ee);
 
-  /* Solid Colors */
   --color-primary: #6366f1;
   --color-primary-light: #818cf8;
   --color-success: #10b981;
@@ -25,26 +20,22 @@
   --color-warning: #f59e0b;
   --color-info: #3b82f6;
 
-  /* Text */
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  --text-accent: #a5b4fc;
+  --text-primary: #eaf0ff;
+  --text-secondary: #a9b4d0;
+  --text-muted: #74809f;
+  --text-accent: #93c5fd;
 
-  /* Borders */
-  --border-color: #1e293b;
-  --border-color-light: #334155;
-  --border-radius: 12px;
-  --border-radius-sm: 8px;
-  --border-radius-lg: 16px;
+  --border-color: #223052;
+  --border-color-light: #2e416d;
+  --border-radius: 14px;
+  --border-radius-sm: 10px;
+  --border-radius-lg: 18px;
 
-  /* Shadows */
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4);
-  --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5);
-  --shadow-glow: 0 0 20px rgba(99, 102, 241, 0.3);
+  --shadow-sm: 0 4px 14px rgba(0,0,0,.25);
+  --shadow-md: 0 10px 30px rgba(0,0,0,.3);
+  --shadow-lg: 0 18px 50px rgba(0,0,0,.35);
+  --shadow-glow: 0 0 0 1px rgba(99,102,241,.15), 0 8px 30px rgba(79,70,229,.18);
 
-  /* Spacing */
   --space-xs: 4px;
   --space-sm: 8px;
   --space-md: 16px;
@@ -52,12 +43,9 @@
   --space-xl: 32px;
   --space-2xl: 48px;
 
-  /* Transitions */
-  --transition-fast: 0.15s ease;
-  --transition-normal: 0.25s ease;
-  --transition-slow: 0.4s ease;
+  --transition-fast: .15s ease;
+  --transition-normal: .25s ease;
 
-  /* Typography */
-  --font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+  --font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }

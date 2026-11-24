@@ -6,7 +6,6 @@ import AgentManager from './components/AgentManager';
 import TaskCreator from './components/TaskCreator';
 import Progress from './components/Progress';
 import AgentMonitor from './components/AgentMonitor';
-import AgentAssignment from './components/AgentAssignment';
 import './App.css';
 
 function App() {
@@ -14,14 +13,13 @@ function App() {
 
   const renderTab = () => {
     switch (activeTab) {
-      case 'dashboard': return <Dashboard />;
+      case 'dashboard': return <Dashboard onNavigate={setActiveTab} />;
       case 'projects': return <ProjectManager />;
       case 'agents': return <AgentManager />;
       case 'tasks': return <TaskCreator />;
       case 'progress': return <Progress />;
       case 'monitoring': return <AgentMonitor />;
-      case 'assignment': return <AgentAssignment />;
-      default: return <Dashboard />;
+      default: return <Dashboard onNavigate={setActiveTab} />;
     }
   };
 

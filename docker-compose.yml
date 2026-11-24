@@ -43,15 +43,30 @@ services:
     environment:
       DATABASE_URL: "postgresql+asyncpg://lucy:lucy_secret@db:5432/lucy_db"
       REDIS_URL: "redis://redis:6379/0"
+      # Quality management settings
+      QUALITY_THRESHOLD: ${QUALITY_THRESHOLD:-7.0}
+      MAX_REWORK_CYCLES: ${MAX_REWORK_CYCLES:-3}
+      PLAYWRIGHT_HEADLESS: ${PLAYWRIGHT_HEADLESS:-true}
+      PLAYWRIGHT_BROWSER: ${PLAYWRIGHT_BROWSER:-chromium}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./backend:/app
+      # Persist screenshots and videos
+      - playwright-artifacts:/app/screenshots
+      - playwright-videos:/app/videos
+      - playwright-traces:/app/traces
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -fsS http://localhost:8000/api/health >/dev/null || exit 1" ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     # Use host network mode so backend can reach lab systems on 192.168.73.x
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -65,10 +80,41 @@ services:
     ports:
       - "${FRONTEND_PORT:-3010}:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+
+  # ===== Test Runner (Quality Platform Tests) =====
+  test:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://lucy:lucy_secret@db:5432/lucy_db"
+      REDIS_URL: "redis://redis:6379/0"
+      PYTHONPATH: "/app"
+    volumes:
+      - ./backend:/app
+      - playwright-artifacts:/app/screenshots
+      - playwright-videos:/app/videos
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      python3 -m pytest tests/test_quality_platform.py -v --tb=short
+    profiles:
+      - test
 
 volumes:
   lucy_pgdata:
     driver: local
   lucy_redis_data:
+    driver: local
+  playwright-artifacts:
+    driver: local
+  playwright-videos:
+    driver: local
+  playwright-traces:
     driver: local

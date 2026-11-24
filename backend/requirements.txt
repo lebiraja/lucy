@@ -13,4 +13,17 @@ langgraph>=0.2.0
 langchain>=0.3.0
 langchain-core>=0.3.0
 langchain-openai>=0.2.0
+
+# AutoGen - app.services.autogen_comm uses the pyautogen 0.2 API
 pyautogen==0.2.35
+
+# Quality management and testing
+playwright>=1.40.0
+pytest-playwright>=0.5.0
+pytest>=7.0.0
+pytest-asyncio>=0.21.0
+Pillow>=10.0.0  # For image comparison in visual tests
+numpy>=1.24.0   # For pixel comparison
+
+# Optional: axe-core for accessibility (via Playwright)
+# Note: axe-core is loaded via CDN in playwright_service.py

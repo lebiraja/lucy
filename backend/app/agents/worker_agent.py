@@ -45,7 +45,7 @@ class WorkerAgentManager:
             base_url=f"{db_agent.endpoint}/v1",
             temperature=db_agent.temperature,
             max_tokens=db_agent.max_tokens,
-            model_kwargs={"top_p": db_agent.top_p}
+            top_p=db_agent.top_p,
         )
 
     async def execute_task(self, task: Task, checklists: List[Checklist]) -> WorkerExecutionOutput:
