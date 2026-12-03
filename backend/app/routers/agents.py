@@ -362,7 +362,7 @@ async def retrain_agent(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     agent.role = data.role
-    if data.parent_id is not None:
+    if "parent_id" in data.model_fields_set:
         agent.parent_id = data.parent_id
     if data.description is not None:
         agent.description = data.description

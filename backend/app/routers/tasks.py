@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -279,3 +280,80 @@ async def stream_task_events(task_id: int, request: Request, db: AsyncSession = 
             "Connection": "keep-alive",
         },
     )
+
+
+
+@router.post("/{task_id}/retry", response_model=TaskResponse, status_code=201)
+async def retry_task(task_id: int, db: AsyncSession = Depends(get_db)):
+    """Create a new task from an existing task and run it again."""
+    result = await db.execute(
+        select(Task)
+        .options(selectinload(Task.steps))
+        .where(Task.id == task_id)
+    )
+    original = result.scalar_one_or_none()
+    if not original:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    agent_ids = sorted({step.agent_id for step in original.steps if step.agent_id}) or None
+    metadata = dict(original.task_metadata or {})
+    retry = Task(
+        prompt=original.prompt,
+        strategy=original.strategy,
+        status=TaskStatus.PENDING,
+        project_id=original.project_id,
+        task_metadata={
+            "retry_of": original.id,
+            "retry_label": f"Retry of task #{original.id}",
+            "retried_at": datetime.now(timezone.utc).isoformat(),
+            "original_metadata": metadata,
+        },
+    )
+    db.add(retry)
+    original_metadata = dict(original.task_metadata or {})
+    original_metadata["retried_at"] = datetime.now(timezone.utc).isoformat()
+    original.task_metadata = original_metadata
+    await db.commit()
+    await db.refresh(retry)
+
+    result = await db.execute(
+        select(Task)
+        .options(selectinload(Task.steps))
+        .where(Task.id == retry.id)
+    )
+    retry = result.scalar_one()
+
+    background = asyncio.create_task(_run_task_background(retry.id, agent_ids))
+    _background_tasks.add(background)
+    background.add_done_callback(_background_tasks.discard)
+    return retry
+
+
+@router.post("/{task_id}/cancel")
+async def cancel_task(task_id: int, db: AsyncSession = Depends(get_db)):
+    """Best-effort admin cancellation for a pending or running task."""
+    task = await db.get(Task, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.status in {TaskStatus.COMPLETED, TaskStatus.FAILED}:
+        raise HTTPException(status_code=400, detail=f"Task is already {task.status.value}.")
+
+    metadata = dict(task.task_metadata or {})
+    metadata.update({
+        "admin_canceled": True,
+        "canceled_at": datetime.now(timezone.utc).isoformat(),
+        "previous_status": task.status.value,
+    })
+    task.task_metadata = metadata
+    task.status = TaskStatus.FAILED
+    task.final_output = "Canceled by admin."
+    task.completed_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(task)
+    await log_broadcaster.broadcast(
+        message=f"Task #{task.id} was canceled by the admin.",
+        level="warning",
+        source="admin",
+        task_id=task.id,
+    )
+    return {"status": "success", "task_id": task.id, "task_status": task.status.value}

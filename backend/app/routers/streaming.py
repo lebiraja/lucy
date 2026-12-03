@@ -5,10 +5,11 @@ import logging
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Agent, AgentRole, OperationalStatus, InfrastructureStatus
+from app.models import Agent, AgentRole, OperationalStatus, InfrastructureStatus, Task, TaskStatus, Project, ProjectStatus
 from app.schemas import AgentWorkloadResponse
 from app.services.streaming_service import get_streaming_manager
 from app.services.ceo_monitor import get_ceo_monitor
@@ -244,3 +245,89 @@ async def get_ceo_complete_dashboard(
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
+
+
+@router.get("/ceo/updates")
+async def get_ceo_updates(
+    limit: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+):
+    """CEO briefing feed for the admin: alerts, project movement, task outcomes, and a periodic summary."""
+    monitor = get_ceo_monitor(db)
+    alerts = await monitor.get_health_alerts()
+
+    agents_result = await db.execute(select(Agent).where(Agent.is_active == True))
+    agents = list(agents_result.scalars().all())
+    online_count = sum(1 for agent in agents if agent.infrastructure_status == InfrastructureStatus.ONLINE)
+
+    projects_result = await db.execute(
+        select(Project).order_by(desc(Project.updated_at)).limit(30)
+    )
+    projects = list(projects_result.scalars().all())
+    active_projects = [
+        project for project in projects
+        if project.status not in {ProjectStatus.COMPLETED, ProjectStatus.FAILED}
+    ]
+
+    tasks_result = await db.execute(
+        select(Task).order_by(desc(Task.created_at)).limit(30)
+    )
+    tasks = list(tasks_result.scalars().all())
+    running_tasks = [task for task in tasks if task.status == TaskStatus.RUNNING]
+
+    now = datetime.now(timezone.utc)
+    updates = []
+    for alert in alerts:
+        updates.append({
+            "id": f"alert:{alert.get('type')}:{alert.get('message')}",
+            "kind": "alert",
+            "severity": alert.get("severity", "warning"),
+            "title": "Lucy needs your attention",
+            "message": alert.get("message", "A platform alert needs attention."),
+            "details": {key: value for key, value in alert.items() if key not in {"type", "severity", "message"}},
+            "timestamp": now.isoformat(),
+        })
+
+    for task in tasks[:8]:
+        if task.status not in {TaskStatus.COMPLETED, TaskStatus.FAILED}:
+            continue
+        updates.append({
+            "id": f"task:{task.id}:{task.status.value}",
+            "kind": "task",
+            "severity": "success" if task.status == TaskStatus.COMPLETED else "warning",
+            "title": f"Task #{task.id} {'finished' if task.status == TaskStatus.COMPLETED else 'failed'}",
+            "message": (task.prompt or "")[:220],
+            "details": {"task_id": task.id, "project_id": task.project_id},
+            "timestamp": (task.completed_at or task.created_at or now).isoformat(),
+        })
+
+    for project in projects[:8]:
+        updates.append({
+            "id": f"project:{project.id}:{project.status.value}:{project.updated_at.isoformat() if project.updated_at else ''}",
+            "kind": "project",
+            "severity": "success" if project.status == ProjectStatus.COMPLETED else "warning" if project.status in {ProjectStatus.FAILED, ProjectStatus.ON_HOLD} else "info",
+            "title": f"{project.title} · {project.status.value.replace('_', ' ')}",
+            "message": (project.client_requirements or "")[:220],
+            "details": {"project_id": project.id},
+            "timestamp": (project.updated_at or project.created_at or now).isoformat(),
+        })
+
+    bucket = int(now.timestamp() // 300)
+    updates.append({
+        "id": f"briefing:{bucket}",
+        "kind": "briefing",
+        "severity": "info",
+        "title": "Lucy's live briefing",
+        "message": f"{online_count} of {len(agents)} teammates online · {len(active_projects)} active project(s) · {len(running_tasks)} task(s) running · {len(alerts)} alert(s).",
+        "details": {
+            "online_agents": online_count,
+            "total_agents": len(agents),
+            "active_projects": len(active_projects),
+            "running_tasks": len(running_tasks),
+            "alerts": len(alerts),
+        },
+        "timestamp": now.isoformat(),
+    })
+
+    updates.sort(key=lambda item: item["timestamp"], reverse=True)
+    return updates[:limit]

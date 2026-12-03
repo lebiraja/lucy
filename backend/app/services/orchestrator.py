@@ -897,5 +897,15 @@ async def execute_task(session: AsyncSession, task: Task, agents: list[Agent]):
         task.final_output = f"Orchestration error: {str(e)}"
         await _log(task.id, f"Orchestration error: {str(e)}", level="error")
 
+    async with async_session() as cancel_session:
+        current = await cancel_session.get(Task, task.id)
+        if current and (current.task_metadata or {}).get("admin_canceled"):
+            task.status = TaskStatus.FAILED
+            task.final_output = current.final_output or "Canceled by admin."
+            task.completed_at = current.completed_at or datetime.now(timezone.utc)
+            await _log(task.id, f"Task #{task.id} stopped by admin cancellation.", level="warning")
+            await session.flush()
+            return
+
     await session.flush()
     await _log(task.id, f"Task #{task.id} finished — status: {task.status.value}")

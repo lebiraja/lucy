@@ -1378,3 +1378,167 @@ async def get_project_completion_report(project_id: int, db: AsyncSession = Depe
         "notification": notification,
         "report": report,
     }
+
+
+
+_PROJECT_NEXT_STAGE = {
+    ProjectStatus.INTAKE: ProjectStatus.PLANNING,
+    ProjectStatus.PLANNING: ProjectStatus.PLANNING_REVIEW,
+    ProjectStatus.PLANNING_REVIEW: ProjectStatus.TECHNICAL_STRATEGY,
+    ProjectStatus.TECHNICAL_STRATEGY: ProjectStatus.IN_PROGRESS,
+    ProjectStatus.IN_PROGRESS: ProjectStatus.MONITORING,
+    ProjectStatus.MONITORING: ProjectStatus.COMPLETED,
+}
+
+
+def _project_metadata(project: Project, **values) -> None:
+    metadata = dict(project.task_metadata or {})
+    metadata.update(values)
+    project.task_metadata = metadata
+
+
+def _audit_project(db: AsyncSession, project: Project, action: str, metadata: dict | None = None) -> None:
+    db.add(AuditLog(
+        agent_id=project.ceo_agent_id,
+        action_type=action,
+        entity_type="project",
+        entity_id=project.id,
+        task_metadata=metadata or {},
+    ))
+
+
+@router.post("/{project_id}/pause")
+async def pause_project(project_id: int, db: AsyncSession = Depends(get_db)):
+    """Pause a project without losing its current stage."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if project.status in {ProjectStatus.COMPLETED, ProjectStatus.FAILED}:
+        raise HTTPException(status_code=400, detail=f"Cannot pause a project in '{project.status.value}' state.")
+    if project.status == ProjectStatus.ON_HOLD:
+        return {"status": "success", "project_id": project.id, "project_status": project.status.value}
+
+    _project_metadata(
+        project,
+        resume_status=project.status.value,
+        paused_at=datetime.now(timezone.utc).isoformat(),
+    )
+    project.status = ProjectStatus.ON_HOLD
+    _audit_project(db, project, "project_paused", {"previous_status": project.task_metadata.get("resume_status")})
+    await db.commit()
+    await db.refresh(project)
+    return {"status": "success", "project_id": project.id, "project_status": project.status.value}
+
+
+@router.post("/{project_id}/resume")
+async def resume_project(project_id: int, db: AsyncSession = Depends(get_db)):
+    """Resume a paused project at its previous stage."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if project.status != ProjectStatus.ON_HOLD:
+        raise HTTPException(status_code=400, detail="Project is not paused.")
+
+    metadata = dict(project.task_metadata or {})
+    target_value = metadata.get("resume_status") or ProjectStatus.IN_PROGRESS.value
+    try:
+        target = ProjectStatus(target_value)
+    except ValueError:
+        target = ProjectStatus.IN_PROGRESS
+
+    project.status = target
+    _project_metadata(project, resumed_at=datetime.now(timezone.utc).isoformat())
+    _audit_project(db, project, "project_resumed", {"resumed_status": target.value})
+    await db.commit()
+    await db.refresh(project)
+    return {"status": "success", "project_id": project.id, "project_status": project.status.value}
+
+
+@router.post("/{project_id}/cancel")
+async def cancel_project(project_id: int, db: AsyncSession = Depends(get_db)):
+    """Cancel a project and mark it as needing attention."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if project.status == ProjectStatus.COMPLETED:
+        raise HTTPException(status_code=400, detail="Cannot cancel a completed project.")
+
+    _project_metadata(
+        project,
+        canceled=True,
+        canceled_at=datetime.now(timezone.utc).isoformat(),
+        previous_status=project.status.value,
+    )
+    project.status = ProjectStatus.FAILED
+    project.completed_at = None
+    _audit_project(db, project, "project_canceled", {"previous_status": project.task_metadata.get("previous_status")})
+    await db.commit()
+    await db.refresh(project)
+    return {"status": "success", "project_id": project.id, "project_status": project.status.value}
+
+
+@router.post("/{project_id}/retry")
+async def retry_project(project_id: int, db: AsyncSession = Depends(get_db)):
+    """Restart a failed, paused, or completed project workflow."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not project.ceo_agent_id:
+        raise HTTPException(status_code=400, detail="Project requires a CEO to retry.")
+    if project.status == ProjectStatus.PLANNING:
+        raise HTTPException(status_code=400, detail="Project planning is already running.")
+
+    metadata = dict(project.task_metadata or {})
+    retry_count = int(metadata.get("retry_count") or 0) + 1
+    _project_metadata(
+        project,
+        retry_count=retry_count,
+        retried_at=datetime.now(timezone.utc).isoformat(),
+        canceled=False,
+    )
+    project.status = ProjectStatus.PLANNING
+    project.completed_at = None
+    _audit_project(db, project, "project_retried", {"retry_count": retry_count})
+    await db.commit()
+
+    workflow_task = asyncio.create_task(
+        _run_project_workflow(
+            project_id=project.id,
+            ceo_agent_id=project.ceo_agent_id,
+            requirements=project.client_requirements,
+        )
+    )
+    _track_background_task(workflow_task)
+
+    return {
+        "status": "accepted",
+        "project_id": project.id,
+        "project_status": project.status.value,
+        "retry_count": retry_count,
+    }
+
+
+@router.post("/{project_id}/advance")
+async def advance_project(project_id: int, db: AsyncSession = Depends(get_db)):
+    """Manually move a project to its next workflow stage."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    next_status = _PROJECT_NEXT_STAGE.get(project.status)
+    if not next_status:
+        raise HTTPException(status_code=400, detail=f"Project cannot advance from '{project.status.value}'.")
+
+    previous = project.status
+    project.status = next_status
+    if next_status == ProjectStatus.COMPLETED:
+        project.completed_at = datetime.now(timezone.utc)
+    _project_metadata(project, last_manual_advance_at=datetime.now(timezone.utc).isoformat())
+    _audit_project(db, project, "project_advanced", {"from": previous.value, "to": next_status.value})
+    await db.commit()
+    await db.refresh(project)
+    return {
+        "status": "success",
+        "project_id": project.id,
+        "previous_status": previous.value,
+        "project_status": project.status.value,
+    }

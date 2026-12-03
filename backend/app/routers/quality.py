@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import (
-    Task, QualityRating, PlaywrightTestResult, Agent, AgentRole
+    Task, TaskStatus, QualityRating, PlaywrightTestResult, Agent, AgentRole,
+    InfrastructureStatus,
 )
 from app.schemas import (
     QualityRatingResponse, PlaywrightTestResultResponse,
@@ -353,7 +354,7 @@ async def validate_task_output(
     """
     
     # Verify task exists
-    task = await db.get(Task, task_id=request.task_id)
+    task = await db.get(Task, request.task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     
@@ -435,4 +436,99 @@ async def get_agent_quality_performance(agent_id: int, db: AsyncSession = Depend
             }
             for r in ratings[:20]  # Last 20 ratings
         ]
+    }
+
+
+@router.get("/security")
+async def get_security_posture(db: AsyncSession = Depends(get_db)):
+    """Admin security and reliability posture derived from live platform data."""
+    agents_result = await db.execute(select(Agent).where(Agent.is_active == True))
+    agents = list(agents_result.scalars().all())
+    offline_agents = [agent for agent in agents if agent.infrastructure_status == InfrastructureStatus.OFFLINE]
+
+    failed_tasks_result = await db.execute(
+        select(Task)
+        .where(Task.status == TaskStatus.FAILED)
+        .order_by(desc(Task.created_at))
+        .limit(10)
+    )
+    failed_tasks = list(failed_tasks_result.scalars().all())
+
+    rework_result = await db.execute(
+        select(QualityRating)
+        .where(QualityRating.rework_required == True)
+        .order_by(desc(QualityRating.created_at))
+        .limit(10)
+    )
+    rework_ratings = list(rework_result.scalars().all())
+
+    unapproved_result = await db.execute(
+        select(func.count(QualityRating.id))
+        .where(QualityRating.approved == False)
+    )
+    unapproved_count = unapproved_result.scalar() or 0
+
+    tests_result = await db.execute(
+        select(PlaywrightTestResult)
+        .order_by(desc(PlaywrightTestResult.created_at))
+        .limit(20)
+    )
+    tests = list(tests_result.scalars().all())
+    failed_tests = [test for test in tests if not test.passed]
+
+    checks = [
+        {
+            "key": "agent_availability",
+            "label": "Agent availability",
+            "status": "fail" if offline_agents and len(offline_agents) == len(agents) else "warn" if offline_agents else "pass",
+            "message": f"{len(offline_agents)} of {len(agents)} teammates are offline" if offline_agents else "All active teammates are online",
+            "items": [{"id": agent.id, "name": agent.name, "role": agent.role.value} for agent in offline_agents[:8]],
+        },
+        {
+            "key": "failed_tasks",
+            "label": "Failed work",
+            "status": "fail" if len(failed_tasks) >= 5 else "warn" if failed_tasks else "pass",
+            "message": f"{len(failed_tasks)} recent failed task(s) need attention" if failed_tasks else "No failed tasks in the recent window",
+            "items": [{"id": task.id, "title": (task.prompt or "")[:120]} for task in failed_tasks[:8]],
+        },
+        {
+            "key": "quality_rework",
+            "label": "Quality rework",
+            "status": "fail" if len(rework_ratings) >= 5 else "warn" if rework_ratings else "pass",
+            "message": f"{len(rework_ratings)} recent deliverable(s) need rework" if rework_ratings else "No rework currently requested",
+            "items": [{"id": rating.id, "task_id": rating.task_id, "reason": rating.rework_reason} for rating in rework_ratings[:8]],
+        },
+        {
+            "key": "approval_guard",
+            "label": "Approval gate",
+            "status": "warn" if unapproved_count else "pass",
+            "message": f"{unapproved_count} rating(s) are not approved yet" if unapproved_count else "All reviewed deliverables meet the approval gate",
+            "items": [],
+        },
+        {
+            "key": "browser_tests",
+            "label": "Browser tests",
+            "status": "fail" if len(failed_tests) >= 3 else "warn" if failed_tests else "pass",
+            "message": f"{len(failed_tests)} recent browser test run(s) failed" if failed_tests else "No failed browser test runs in the recent window",
+            "items": [{"id": test.id, "task_id": test.task_id, "name": test.test_name} for test in failed_tests[:8]],
+        },
+    ]
+
+    penalties = sum(25 if check["status"] == "fail" else 10 if check["status"] == "warn" else 0 for check in checks)
+    score = max(0, 100 - penalties)
+    overall = "healthy" if score >= 85 else "attention" if score >= 60 else "critical"
+
+    return {
+        "score": score,
+        "status": overall,
+        "checks": checks,
+        "summary": {
+            "total_agents": len(agents),
+            "offline_agents": len(offline_agents),
+            "failed_tasks": len(failed_tasks),
+            "rework_requests": len(rework_ratings),
+            "unapproved_ratings": unapproved_count,
+            "failed_test_runs": len(failed_tests),
+        },
+        "generated_at": datetime.now(timezone.utc).isoformat(),
     }
